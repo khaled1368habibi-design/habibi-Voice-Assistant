@@ -58,3 +58,12 @@ After a successful workflow run, open the repository's **Actions** tab, select *
 
 ## Update safety
 The app ID is fixed as `com.habibi.voiceassistant` and the version starts at `0.1.0`. Future upgrades must retain the same app ID and signing key and increase `versionCode`. The current debug workflow does not provide a permanent release signing key or automatic in-app updater.
+
+
+## Offline Persian speech build (0.2.0)
+- The app now uses Sherpa-ONNX locally with the Shenava Rizeh v1.5 Persian/English offline transducer (INT8).
+- GitHub Actions downloads the model files during the build and bundles them inside the APK. The installed app does not need internet for speech-to-text.
+- The app requests microphone permission only when the user taps the speak button and records a short utterance locally.
+- The APK is larger because it contains the speech model. The selected model is GPL-3.0-or-later; see the bundled model license.
+- Text-to-speech depends on an installed Persian offline voice on Android. If no offline Persian voice is installed, spoken replies may be unavailable offline.
+- This is tap-to-speak offline recognition, not always-on wake word. Owner-only speaker verification and «سلام حامی» remain unimplemented.
