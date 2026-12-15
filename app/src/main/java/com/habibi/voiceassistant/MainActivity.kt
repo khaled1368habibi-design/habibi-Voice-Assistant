@@ -3,8 +3,10 @@ package com.habibi.voiceassistant
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -26,32 +28,65 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
+import java.io.File
 import java.util.Locale
+import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var recognizedText by mutableStateOf("برای شروع، دکمه صحبت را بزنید.")
-    private var statusText by mutableStateOf("برای اجرای فرمان، ابتدا صحبت کنید.")
+    private var statusText by mutableStateOf("تشخیص گفتار فارسی به‌صورت آفلاین روی گوشی انجام می‌شود.")
+    private var isListening by mutableStateOf(false)
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    @Volatile private var recognizer: OfflineRecognizer? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startSpeechRecognition()
+        if (granted) recordAndRecognize()
         else statusText = "برای شنیدن فرمان، اجازه میکروفون لازم است."
-    }
-
-    private val speechLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-        recognizedText = matches?.firstOrNull() ?: ""
-        statusText = if (recognizedText.isBlank()) "گفتار تشخیص داده نشد." else "گفتار دریافت شد. برای اجرای آن دکمه اجرای فرمان را بزنید."
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         tts = TextToSpeech(this, this)
+        thread(name = "offline-model-init") {
+            try {
+                val modelDir = File(filesDir, "shenava")
+                if (!modelDir.exists()) modelDir.mkdirs()
+                copyAssetIfMissing("shenava/encoder.int8.onnx", File(modelDir, "encoder.int8.onnx"))
+                copyAssetIfMissing("shenava/decoder.int8.onnx", File(modelDir, "decoder.int8.onnx"))
+                copyAssetIfMissing("shenava/joiner.int8.onnx", File(modelDir, "joiner.int8.onnx"))
+                copyAssetIfMissing("shenava/tokens.txt", File(modelDir, "tokens.txt"))
+                val model = OfflineModelConfig(
+                    transducer = OfflineTransducerModelConfig(
+                        encoder = File(modelDir, "encoder.int8.onnx").absolutePath,
+                        decoder = File(modelDir, "decoder.int8.onnx").absolutePath,
+                        joiner = File(modelDir, "joiner.int8.onnx").absolutePath
+                    ),
+                    tokens = File(modelDir, "tokens.txt").absolutePath,
+                    numThreads = 2,
+                    provider = "cpu",
+                    modelType = "transducer"
+                )
+                val config = OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                    modelConfig = model,
+                    decodingMethod = "modified_beam_search",
+                    maxActivePaths = 4
+                )
+                recognizer = OfflineRecognizer(config = config)
+                runOnUiThread { statusText = "مدل آفلاین فارسی آماده است. اینترنت لازم نیست." }
+            } catch (e: Exception) {
+                runOnUiThread { statusText = "بارگذاری مدل آفلاین ناموفق بود: ${e.message}" }
+            }
+        }
+
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -62,18 +97,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                     ) {
                         Text("دستیار صوتی حبیبی", style = MaterialTheme.typography.headlineMedium)
                         Spacer(Modifier.height(8.dp))
-                        Text("فارسی و دری", style = MaterialTheme.typography.titleMedium)
+                        Text("تشخیص گفتار فارسی آفلاین", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(24.dp))
                         Text(recognizedText, style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(16.dp))
                         Button(
                             onClick = {
-                                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                    startSpeechRecognition()
+                                if (recognizer == null) {
+                                    statusText = "مدل آفلاین هنوز آماده نشده است."
+                                } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    recordAndRecognize()
                                 } else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             },
+                            enabled = !isListening,
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("🎙 صحبت کن") }
+                        ) { Text(if (isListening) "در حال شنیدن…" else "🎙 صحبت کن (آفلاین)") }
                         Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = { runRecognizedCommand() },
@@ -84,6 +122,63 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                         Text(statusText, style = MaterialTheme.typography.bodySmall)
                     }
                 }
+            }
+        }
+    }
+
+    private fun copyAssetIfMissing(assetPath: String, target: File) {
+        if (target.exists() && target.length() > 0) return
+        target.parentFile?.mkdirs()
+        assets.open(assetPath).use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+    }
+
+    private fun recordAndRecognize() {
+        if (isListening || recognizer == null) return
+        isListening = true
+        statusText = "در حال ضبط صدا؛ چند ثانیه صحبت کنید…"
+        thread(name = "offline-asr") {
+            var audioRecord: AudioRecord? = null
+            try {
+                val sampleRate = 16000
+                val minBuffer = AudioRecord.getMinBufferSize(
+                    sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                require(minBuffer > 0) { "میکروفون در دسترس نیست." }
+                audioRecord = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuffer, sampleRate * 2)
+                )
+                val shorts = ShortArray(sampleRate * 5)
+                audioRecord.startRecording()
+                var total = 0
+                while (total < shorts.size) {
+                    val count = audioRecord.read(shorts, total, shorts.size - total)
+                    if (count <= 0) break
+                    total += count
+                }
+                audioRecord.stop()
+                require(total > sampleRate / 2) { "صدای کافی ضبط نشد؛ دوباره تلاش کنید." }
+                val samples = FloatArray(total) { i -> shorts[i] / 32768.0f }
+                val stream = recognizer!!.createStream()
+                try {
+                    stream.acceptWaveform(samples, sampleRate)
+                    recognizer!!.decode(stream)
+                    val result = recognizer!!.getResult(stream).text.trim()
+                    runOnUiThread {
+                        recognizedText = result
+                        statusText = if (result.isBlank()) "گفتار تشخیص داده نشد؛ دوباره تلاش کنید." else "گفتار بدون اینترنت تشخیص داده شد."
+                    }
+                } finally {
+                    stream.release()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { statusText = "خطا در تشخیص آفلاین: ${e.message}" }
+            } finally {
+                try { audioRecord?.release() } catch (_: Exception) {}
+                runOnUiThread { isListening = false }
             }
         }
     }
@@ -103,20 +198,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         if (ttsReady) tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "habibi_reply")
     }
 
-    private fun startSpeechRecognition() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-AF")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "fa-AF")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "فرمان خود را به فارسی یا دری بگویید")
-        }
-        try {
-            speechLauncher.launch(intent)
-        } catch (_: Exception) {
-            say("سرویس تشخیص گفتار در این گوشی در دسترس نیست.")
-        }
-    }
-
     private fun runRecognizedCommand() {
         val command = recognizedText.trim().lowercase(Locale.ROOT)
         when {
@@ -129,22 +210,16 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             command.contains("تماس") || command.contains("زنگ بزن") || command.contains("شماره گیری") -> {
                 val number = Regex("[+0-9۰-۹]{5,}").find(command)?.value
                 if (number != null) {
-                    val western = number.map { if (it in '۰'..'۹') '0' + (it - '۰') else it }.joinToString("")
+                    val western = normalizeDigits(number)
                     openSettings(Intent(Intent.ACTION_DIAL).apply { data = android.net.Uri.parse("tel:$western") }, "صفحه تماس باز شد؛ تماس را خودتان تأیید کنید.")
-                } else say("لطفاً فرمان تماس را همراه شماره تلفن بگویید. تماس مستقیم بدون تأیید شما انجام نمی‌شود.")
+                } else say("لطفاً فرمان تماس را همراه شماره تلفن بگویید.")
             }
-            command.contains("ایمو") || command.contains("imo") ->
-                launchApp("com.imo.android", "برنامه ایمو در گوشی پیدا نشد.")
-            command.contains("واتساپ") || command.contains("واتس اپ") ->
-                launchApp("com.whatsapp", "برنامه واتساپ در گوشی پیدا نشد.")
-            command.contains("تلگرام") ->
-                launchApp("org.telegram.messenger", "برنامه تلگرام در گوشی پیدا نشد.")
-            command.contains("زنگ") || command.contains("آلارم") || command.contains("alarm") ->
-                setAlarmFromCommand(command)
-            command.contains("یادآوری") || command.contains("یادم") || command.contains("reminder") ->
-                openReminderEditor(command)
-            command.contains("تنظیمات") ->
-                openSettings(Intent(android.provider.Settings.ACTION_SETTINGS), "تنظیمات گوشی باز شد.")
+            command.contains("ایمو") || command.contains("imo") -> launchApp("com.imo.android", "برنامه ایمو در گوشی پیدا نشد.")
+            command.contains("واتساپ") || command.contains("واتس اپ") -> launchApp("com.whatsapp", "برنامه واتساپ در گوشی پیدا نشد.")
+            command.contains("تلگرام") -> launchApp("org.telegram.messenger", "برنامه تلگرام در گوشی پیدا نشد.")
+            command.contains("زنگ") || command.contains("آلارم") || command.contains("alarm") -> setAlarmFromCommand(command)
+            command.contains("یادآوری") || command.contains("یادم") || command.contains("reminder") -> openReminderEditor(command)
+            command.contains("تنظیمات") -> openSettings(Intent(android.provider.Settings.ACTION_SETTINGS), "تنظیمات گوشی باز شد.")
             else -> say("این فرمان هنوز در نسخه آزمایشی پشتیبانی نمی‌شود.")
         }
     }
@@ -180,10 +255,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun openReminderEditor(command: String) {
-        val title = command.replace("یادآوری کن", "")
-            .replace("یادم بنداز", "")
-            .replace("برایم یادآوری کن", "")
-            .trim().ifBlank { "یادآوری جدید" }
+        val title = command.replace("یادآوری کن", "").replace("یادم بنداز", "")
+            .replace("برایم یادآوری کن", "").trim().ifBlank { "یادآوری جدید" }
         val event = Intent(Intent.ACTION_INSERT).apply {
             data = android.provider.CalendarContract.Events.CONTENT_URI
             putExtra(android.provider.CalendarContract.Events.TITLE, title)
@@ -195,15 +268,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         try {
             startActivity(intent)
             say(success)
-        } catch (_: Exception) {
-            say("باز کردن این بخش در گوشی ممکن نشد.")
-        }
+        } catch (_: Exception) { say("باز کردن این بخش در گوشی ممکن نشد.") }
     }
 
     private fun launchApp(packageName: String, missingMessage: String) {
         val launch = packageManager.getLaunchIntentForPackage(packageName)
-        if (launch == null) say(missingMessage)
-        else {
+        if (launch == null) say(missingMessage) else {
             startActivity(launch)
             say("برنامه باز شد.")
         }
@@ -213,6 +283,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        recognizer?.release()
+        recognizer = null
         super.onDestroy()
     }
 }
