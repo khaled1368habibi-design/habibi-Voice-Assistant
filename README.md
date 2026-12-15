@@ -1,0 +1,33 @@
+# دستیار صوتی حبیبی | Habibi Voice Assistant
+
+An Android voice-assistant project focused on Persian and Dari, initially targeting Samsung Galaxy A34 5G.
+
+## Project goals
+- Persian and Dari voice interaction.
+- A personal speaker-verification layer so commands can be restricted to the enrolled user's voice.
+- Optional hands-free wake phrase: «سلام حامی».
+- Useful Android actions through supported Android intents and explicit permissions.
+- Safe upgrades that preserve user settings and local data.
+
+## Important security and platform notes
+- Speech-to-text is not the same as speaker recognition. The current starter app does **not** yet authenticate the speaker.
+- Voice matching can be spoofed by recordings or synthesized speech. Sensitive actions must require an additional device-level confirmation.
+- Always-on wake-word listening requires a carefully designed foreground service, microphone permission, visible notification, and battery testing. Android may restrict background microphone access.
+- Persian/Dari recognition availability depends on the speech service and device language packs; network access may be required.
+- Android does not allow unrestricted control of every phone setting or another app. Actions will use supported APIs, intents, and user-granted permissions.
+
+## Current status
+This repository contains the initial Android Studio project foundation and a basic Persian/Dari speech-input prototype. It is not a finished APK yet. Speaker verification, wake-word detection, command routing, and release signing remain planned work.
+
+## Build
+Open this repository in Android Studio, allow Gradle sync, then build the `app` debug variant. The project currently uses Android Gradle Plugin 8.13.2 and compile SDK 36.
+
+## Upgrade and data policy
+Keep the same application ID and signing key for future releases. Use database migrations for stored data. Never instruct users to uninstall the app when applying a normal update.
+
+## Roadmap
+1. Build and test the starter app on the target phone.
+2. Add local speaker-verification enrollment and liveness/spoof-resistance checks.
+3. Add Persian/Dari command parsing and safe Android actions.
+4. Add an optional foreground wake-word service.
+5. Add versioned backups, migrations, and signed release APK/AAB.
