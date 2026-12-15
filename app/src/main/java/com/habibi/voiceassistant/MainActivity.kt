@@ -139,10 +139,56 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 launchApp("com.whatsapp", "برنامه واتساپ در گوشی پیدا نشد.")
             command.contains("تلگرام") ->
                 launchApp("org.telegram.messenger", "برنامه تلگرام در گوشی پیدا نشد.")
+            command.contains("زنگ") || command.contains("آلارم") || command.contains("alarm") ->
+                setAlarmFromCommand(command)
+            command.contains("یادآوری") || command.contains("یادم") || command.contains("reminder") ->
+                openReminderEditor(command)
             command.contains("تنظیمات") ->
                 openSettings(Intent(android.provider.Settings.ACTION_SETTINGS), "تنظیمات گوشی باز شد.")
             else -> say("این فرمان هنوز در نسخه آزمایشی پشتیبانی نمی‌شود.")
         }
+    }
+
+    private fun normalizeDigits(value: String): String {
+        val persian = "۰۱۲۳۴۵۶۷۸۹"
+        val arabic = "٠١٢٣٤٥٦٧٨٩"
+        return value.map { ch ->
+            when {
+                ch in persian -> '0' + persian.indexOf(ch)
+                ch in arabic -> '0' + arabic.indexOf(ch)
+                else -> ch
+            }
+        }.joinToString("")
+    }
+
+    private fun setAlarmFromCommand(command: String) {
+        val normalized = normalizeDigits(command)
+        val match = Regex("(?:ساعت\\s*)?([0-2]?\\d)(?:[:٫.]([0-5]\\d))?").find(normalized)
+        val hour = match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val minute = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+        if (hour == null || hour !in 0..23) {
+            say("لطفاً ساعت را با عدد بگویید؛ مثلاً زنگ ساعت ۷ یا ۱۹:۳۰.")
+            return
+        }
+        val alarm = Intent(android.provider.AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+            putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, "زنگ دستیار صوتی حبیبی")
+            putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, false)
+        }
+        openSettings(alarm, "صفحه تنظیم زنگ باز شد؛ ذخیره زنگ را تأیید کنید.")
+    }
+
+    private fun openReminderEditor(command: String) {
+        val title = command.replace("یادآوری کن", "")
+            .replace("یادم بنداز", "")
+            .replace("برایم یادآوری کن", "")
+            .trim().ifBlank { "یادآوری جدید" }
+        val event = Intent(Intent.ACTION_INSERT).apply {
+            data = android.provider.CalendarContract.Events.CONTENT_URI
+            putExtra(android.provider.CalendarContract.Events.TITLE, title)
+        }
+        openSettings(event, "صفحه ثبت یادآوری در تقویم باز شد؛ زمان و ذخیره را خودتان تأیید کنید.")
     }
 
     private fun openSettings(intent: Intent, success: String) {
