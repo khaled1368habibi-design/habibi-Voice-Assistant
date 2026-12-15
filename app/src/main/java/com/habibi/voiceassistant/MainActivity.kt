@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,9 +28,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var recognizedText by mutableStateOf("برای شروع، دکمه صحبت را بزنید.")
-    private var statusText by mutableStateOf("نسخه آزمایشی — شناسایی صاحب صدا هنوز اضافه نشده است.")
+    private var statusText by mutableStateOf("برای اجرای فرمان، ابتدا صحبت کنید.")
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -41,14 +44,14 @@ class MainActivity : ComponentActivity() {
     private val speechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val matches = result.data
-            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-        recognizedText = matches?.firstOrNull() ?: "گفتار تشخیص داده نشد."
-        statusText = "متن گفتار دریافت شد؛ هنوز هیچ فرمانی اجرا نمی‌شود."
+        val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        recognizedText = matches?.firstOrNull() ?: ""
+        statusText = if (recognizedText.isBlank()) "گفتار تشخیص داده نشد." else "گفتار دریافت شد. برای اجرای آن دکمه اجرای فرمان را بزنید."
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        tts = TextToSpeech(this, this)
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -58,26 +61,46 @@ class MainActivity : ComponentActivity() {
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text("دستیار صوتی حبیبی", style = MaterialTheme.typography.headlineMedium)
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text("فارسی و دری", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(28.dp))
+                        Spacer(Modifier.height(24.dp))
                         Text(recognizedText, style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(16.dp))
                         Button(
                             onClick = {
-                                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
-                                    PackageManager.PERMISSION_GRANTED
-                                ) startSpeechRecognition()
-                                else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    startSpeechRecognition()
+                                } else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("صحبت کن") }
+                        ) { Text("🎙 صحبت کن") }
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = { runRecognizedCommand() },
+                            enabled = recognizedText.isNotBlank() && recognizedText != "برای شروع، دکمه صحبت را بزنید.",
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("اجرای فرمان") }
                         Spacer(Modifier.height(20.dp))
                         Text(statusText, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
         }
+    }
+
+    override fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            val result = tts?.setLanguage(Locale("fa", "AF"))
+            if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.setLanguage(Locale("fa", "IR"))
+            }
+        }
+    }
+
+    private fun say(message: String) {
+        statusText = message
+        if (ttsReady) tts?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "habibi_reply")
     }
 
     private fun startSpeechRecognition() {
@@ -90,7 +113,60 @@ class MainActivity : ComponentActivity() {
         try {
             speechLauncher.launch(intent)
         } catch (_: Exception) {
-            statusText = "سرویس تشخیص گفتار در این گوشی در دسترس نیست."
+            say("سرویس تشخیص گفتار در این گوشی در دسترس نیست.")
         }
+    }
+
+    private fun runRecognizedCommand() {
+        val command = recognizedText.trim().lowercase(Locale.ROOT)
+        when {
+            command.contains("وای فای") || command.contains("وای‌فای") || command.contains("wifi") ->
+                openSettings(Intent(android.provider.Settings.Panel.ACTION_WIFI), "تنظیمات وای فای باز شد.")
+            command.contains("مصرف اینترنت") || command.contains("استفاده اینترنت") ->
+                openSettings(Intent(android.provider.Settings.ACTION_DATA_USAGE_SETTINGS), "صفحه مصرف اینترنت باز شد.")
+            command.contains("دوربین") || command.contains("کمره") ->
+                openSettings(Intent("android.media.action.IMAGE_CAPTURE"), "دوربین باز می‌شود.")
+            command.contains("تماس") || command.contains("زنگ بزن") || command.contains("شماره گیری") -> {
+                val number = Regex("[+0-9۰-۹]{5,}").find(command)?.value
+                if (number != null) {
+                    val western = number.map { if (it in '۰'..'۹') '0' + (it - '۰') else it }.joinToString("")
+                    openSettings(Intent(Intent.ACTION_DIAL).apply { data = android.net.Uri.parse("tel:$western") }, "صفحه تماس باز شد؛ تماس را خودتان تأیید کنید.")
+                } else say("لطفاً فرمان تماس را همراه شماره تلفن بگویید. تماس مستقیم بدون تأیید شما انجام نمی‌شود.")
+            }
+            command.contains("ایمو") || command.contains("imo") ->
+                launchApp("com.imo.android", "برنامه ایمو در گوشی پیدا نشد.")
+            command.contains("واتساپ") || command.contains("واتس اپ") ->
+                launchApp("com.whatsapp", "برنامه واتساپ در گوشی پیدا نشد.")
+            command.contains("تلگرام") ->
+                launchApp("org.telegram.messenger", "برنامه تلگرام در گوشی پیدا نشد.")
+            command.contains("تنظیمات") ->
+                openSettings(Intent(android.provider.Settings.ACTION_SETTINGS), "تنظیمات گوشی باز شد.")
+            else -> say("این فرمان هنوز در نسخه آزمایشی پشتیبانی نمی‌شود.")
+        }
+    }
+
+    private fun openSettings(intent: Intent, success: String) {
+        try {
+            startActivity(intent)
+            say(success)
+        } catch (_: Exception) {
+            say("باز کردن این بخش در گوشی ممکن نشد.")
+        }
+    }
+
+    private fun launchApp(packageName: String, missingMessage: String) {
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        if (launch == null) say(missingMessage)
+        else {
+            startActivity(launch)
+            say("برنامه باز شد.")
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
+        super.onDestroy()
     }
 }
