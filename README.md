@@ -31,3 +31,20 @@ Keep the same application ID and signing key for future releases. Use database m
 3. Add Persian/Dari command parsing and safe Android actions.
 4. Add an optional foreground wake-word service.
 5. Add versioned backups, migrations, and signed release APK/AAB.
+
+
+## Implemented in the starter build
+- Tap-to-speak speech recognition using the Android speech-recognition activity, requesting the Persian (Afghanistan) locale.
+- Basic Persian/Dari command handling for opening IMO, WhatsApp, Telegram, Settings, Wi-Fi settings panel, data-usage settings, and camera.
+- Phone-number commands open the dialer with the number filled in; the user must confirm the call.
+- Spoken replies through Android TextToSpeech when a Persian voice is installed.
+
+## Not implemented yet
+- Owner-only speaker verification or voice enrollment.
+- Wake phrase / always-listening background service.
+- Sending SMS or messages, reading contacts, or making calls without user confirmation.
+- Automatic APK updates, release signing, and database-backed personal settings.
+- Build and device testing. A successful GitHub commit does not mean an installable APK has been produced.
+
+## Privacy
+Microphone access is requested only when the user taps the speak button. This starter does not run a background microphone listener. Do not store voice samples until the user has been given a clear enrollment and deletion flow.
