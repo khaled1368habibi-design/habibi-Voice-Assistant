@@ -26,12 +26,24 @@ jobs:
         with:
           gradle-version: "8.13"
 
+      - name: Download Persian offline speech model
+        run: |
+          mkdir -p app/src/main/assets/shenava
+          BASE="https://huggingface.co/Reza2kn/Shenava-Rizeh-v1.5-sherpa-onnx/resolve/main"
+          curl -fL --retry 3 "$BASE/encoder.int8.onnx" -o app/src/main/assets/shenava/encoder.int8.onnx
+          curl -fL --retry 3 "$BASE/decoder.int8.onnx" -o app/src/main/assets/shenava/decoder.int8.onnx
+          curl -fL --retry 3 "$BASE/joiner.int8.onnx" -o app/src/main/assets/shenava/joiner.int8.onnx
+          curl -fL --retry 3 "$BASE/tokens.txt" -o app/src/main/assets/shenava/tokens.txt
+          curl -fL --retry 3 "$BASE/LICENSE" -o app/src/main/assets/shenava/LICENSE
+          test -s app/src/main/assets/shenava/encoder.int8.onnx
+          test -s app/src/main/assets/shenava/tokens.txt
+
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: habibi-voice-assistant-debug
+          name: habibi-voice-assistant-offline-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
